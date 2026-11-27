@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import secrets
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ import uuid
 
 SCRIPTS = Path(__file__).resolve().parents[1] / ".agents/skills/debian-xray-reality/scripts"
 sys.path.insert(0, str(SCRIPTS))
+import clash_profile
 import deploy
 
 
@@ -33,12 +35,47 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(RESPONSE)
 
 
+def start_http_server(stack, tls=None):
+    server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+    if tls is not None:
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    stack.callback(thread.join)
+    stack.callback(server.shutdown)
+    return server.server_port
+
+
 def local_ports():
     with ExitStack() as sockets:
         bound = [sockets.enter_context(socket.socket()) for _ in range(3)]
         for listener in bound:
             listener.bind(("127.0.0.1", 0))
         return [listener.getsockname()[1] for listener in bound]
+
+
+def stop_core(process):
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def start_core(stack, core, config, logfile, port):
+    log = stack.enter_context(logfile.open("w"))
+    process = subprocess.Popen([core, "run", "-config", config], stdout=log, stderr=subprocess.STDOUT)
+    stack.callback(stop_core, process)
+    for _ in range(40):
+        if process.poll() is not None:
+            break
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                return
+        except OSError:
+            time.sleep(0.25)
+    raise RuntimeError(f"the test Xray core did not listen on {port}")
 
 
 def verify_https(core, args, work):
@@ -53,92 +90,75 @@ def verify_https(core, args, work):
         capture=True,
     )
     private, public = deploy.x25519_keys(deploy.output(core, "x25519"))
-    client_id, short_id = str(uuid.uuid4()), secrets.token_hex(8)
-    config, _ = deploy.make_config(args, private, public, client_id, short_id)
+    config, link = deploy.make_config(args, private, public, str(uuid.uuid4()), secrets.token_hex(8))
     server = work / "server.json"
     server.write_text(config)
     deploy.run(core, "run", "-test", "-config", server)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as http_server:
-        http_thread = Thread(target=http_server.serve_forever, daemon=True)
-        http_thread.start()
-        try:
+    _, _, client_id, query = clash_profile.parse_link(link)
+    client = work / "client.json"
+    client.write_text(json.dumps({
+        "inbounds": [{"listen": "127.0.0.1", "port": socks_port, "protocol": "socks"}],
+        "outbounds": [{
+            "protocol": "vless",
+            "settings": {"vnext": [{
+                "address": "127.0.0.1", "port": node_port,
+                "users": [{"id": client_id, "flow": query["flow"], "encryption": query["encryption"]}],
+            }]},
+            "streamSettings": {
+                "network": "raw", "security": query["security"],
+                "realitySettings": {
+                    "serverName": query["sni"], "fingerprint": query["fp"],
+                    "password": query["pbk"], "shortId": query["sid"],
+                },
+            },
+        }],
+    }))
+
+    logs = [work / "server.log", work / "client.log"]
+    try:
+        with ExitStack() as stack:
+            cover_port = start_http_server(stack)
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(certificate, key)
+            origin_port = start_http_server(stack, tls)
+
             config = json.loads(config)
             reality = config["inbounds"][0]
             reality["listen"] = "127.0.0.1"
             reality["streamSettings"]["realitySettings"]["target"] = f"127.0.0.1:{target_port}"
-            config["inbounds"] += [
-                {
-                    "listen": "127.0.0.1", "port": target_port, "protocol": "dokodemo-door",
-                    "settings": {"address": "127.0.0.1", "port": http_server.server_port, "network": "tcp"},
-                    "streamSettings": {
-                        "security": "tls",
-                        "tlsSettings": {
-                            "minVersion": "1.3", "alpn": ["h2", "http/1.1"],
-                            "certificates": [{"certificateFile": str(certificate), "keyFile": str(key)}],
-                        },
-                    },
-                },
-                {"listen": "127.0.0.1", "port": socks_port, "protocol": "socks", "tag": "client"},
-            ]
-            # The loopback HTTPS fixture is the only private destination allowed by this test.
-            config["outbounds"][0]["settings"] = {
-                "finalRules": [{"action": "allow", "network": "tcp", "ip": ["127.0.0.1/32"], "port": target_port}],
-            }
-            config["outbounds"].append({
-                "protocol": "vless", "tag": "node",
-                "settings": {"vnext": [{
-                    "address": "127.0.0.1", "port": node_port,
-                    "users": [{"id": client_id, "flow": deploy.FLOW, "encryption": "none"}],
-                }]},
+            config["inbounds"].append({
+                "listen": "127.0.0.1", "port": target_port, "protocol": "dokodemo-door",
+                "settings": {"address": "127.0.0.1", "port": cover_port, "network": "tcp"},
                 "streamSettings": {
-                    "network": "raw", "security": "reality",
-                    "realitySettings": {
-                        "serverName": args.sni, "fingerprint": "chrome",
-                        "password": public, "shortId": short_id,
+                    "security": "tls",
+                    "tlsSettings": {
+                        "minVersion": "1.3", "alpn": ["h2", "http/1.1"],
+                        "certificates": [{"certificateFile": str(certificate), "keyFile": str(key)}],
                     },
                 },
             })
-            config["routing"] = {"rules": [{"type": "field", "inboundTag": ["client"], "outboundTag": "node"}]}
-            test_config = work / "loopback.json"
-            test_config.write_text(json.dumps(config))
-            try:
-                with (work / "core.log").open("w") as log:
-                    core_process = subprocess.Popen(
-                        [core, "run", "-config", test_config], stdout=log, stderr=subprocess.STDOUT,
-                    )
-                    try:
-                        wait_for_client(core_process, socks_port)
-                        result = deploy.run(
-                            "curl", "--noproxy", "", "--proxy", f"socks5h://127.0.0.1:{socks_port}",
-                            "--http1.1", "--cacert", certificate, "--max-time", "12", "-fsS",
-                            f"https://127.0.0.1:{target_port}/", capture=True,
-                        )
-                    finally:
-                        core_process.terminate()
-                        core_process.wait(timeout=5)
-            except (RuntimeError, subprocess.CalledProcessError) as error:
-                print((work / "core.log").read_text(), file=sys.stderr)
-                print(getattr(error, "stderr", ""), file=sys.stderr)
-                raise
+            # The test allows only its own loopback origin through the VLESS server.
+            config["outbounds"][0]["settings"] = {
+                "finalRules": [{"action": "allow", "network": "tcp", "ip": ["127.0.0.1/32"], "port": origin_port}],
+            }
+            server.write_text(json.dumps(config))
+            start_core(stack, core, server, logs[0], node_port)
+            start_core(stack, core, client, logs[1], socks_port)
+            result = deploy.run(
+                "curl", "--noproxy", "", "--proxy", f"socks5h://127.0.0.1:{socks_port}",
+                "--http1.1", "--cacert", certificate, "--max-time", "12", "-fsS",
+                f"https://127.0.0.1:{origin_port}/", capture=True,
+            )
             if result.stdout.encode() != RESPONSE:
                 raise RuntimeError("loopback probe did not return the expected response")
-        finally:
-            http_server.shutdown()
-            http_thread.join()
+    except (RuntimeError, subprocess.CalledProcessError) as error:
+        for logfile in logs:
+            if logfile.exists():
+                print(logfile.read_text(), file=sys.stderr)
+        print(getattr(error, "stderr", ""), file=sys.stderr)
+        raise
     print(RESPONSE.decode().strip())
-
-
-def wait_for_client(core_process, port):
-    for _ in range(40):
-        if core_process.poll() is not None:
-            break
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                return
-        except OSError:
-            time.sleep(0.25)
-    raise RuntimeError("the loopback Xray client did not start")
 
 
 def main():
