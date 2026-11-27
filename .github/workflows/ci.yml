@@ -1,0 +1,21 @@
+name: Validate skill
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test scripts with local fixtures
+        run: python3 -m unittest discover -s tests -v
+      - name: Verify REALITY and loopback HTTPS with official Xray-core
+        run: python3 tests/smoke_core.py

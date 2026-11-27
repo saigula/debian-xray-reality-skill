@@ -1,0 +1,11 @@
+/secrets/
+/private/
+*.uri
+*.local.yaml
+*.local.yml
+.env
+.env.*
+.venv/
+__pycache__/
+*.py[co]
+.DS_Store

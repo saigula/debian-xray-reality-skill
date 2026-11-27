@@ -1,0 +1,4 @@
+interface:
+  display_name: "Debian Xray REALITY"
+  short_description: "Deploy and verify Debian 13 Xray REALITY nodes"
+  default_prompt: "Use $debian-xray-reality to deploy Xray on my Debian 13 VPS and prepare Clash Mi profiles for my devices."
