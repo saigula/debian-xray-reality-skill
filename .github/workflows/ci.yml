@@ -18,7 +18,19 @@ jobs:
       - name: Test VPS deployment with local fixtures
         run: python3 -m unittest discover -s tests -p test_workflow.py -v
       - name: Verify REALITY and loopback HTTPS with official Xray-core
-        run: python3 tests/smoke_core.py
+        env:
+          XRAY_SMOKE_RELEASE: v26.11.9
+          XRAY_SMOKE_SHA256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+        run: |
+          smoke_dir=$(mktemp -d)
+          trap 'rm -rf "$smoke_dir"' EXIT
+          asset=Xray-linux-64.zip
+          curl --proto '=https' --proto-redir '=https' --retry 2 --retry-all-errors --max-time 60 -fsSL \
+            "https://github.com/XTLS/Xray-core/releases/download/$XRAY_SMOKE_RELEASE/$asset" -o "$smoke_dir/$asset"
+          printf '%s  %s\n' "$XRAY_SMOKE_SHA256" "$smoke_dir/$asset" | sha256sum -c -
+          unzip -q "$smoke_dir/$asset" xray -d "$smoke_dir"
+          chmod +x "$smoke_dir/xray"
+          python3 tests/smoke_core.py "$smoke_dir/xray"
 
   profile:
     name: Profile (${{ matrix.os }})
