@@ -15,7 +15,42 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Test scripts with local fixtures
-        run: python3 -m unittest discover -s tests -v
+      - name: Test VPS deployment with local fixtures
+        run: python3 -m unittest discover -s tests -p test_workflow.py -v
       - name: Verify REALITY and loopback HTTPS with official Xray-core
         run: python3 tests/smoke_core.py
+
+  profile:
+    name: Profile (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.11'
+      - name: Test Clash profile generation
+        run: python -m unittest discover -s tests -p test_clash_profile.py -v
+      - name: Check PowerShell examples parse
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $skill = '.agents/skills/debian-xray-reality/references'
+          $count = 0
+          foreach ($file in @('README.md', "$skill/deploy.md", "$skill/clients.md")) {
+            $markdown = Get-Content -LiteralPath $file -Raw
+            foreach ($snippet in [regex]::Matches($markdown, '(?ms)^```powershell\r?\n(.*?)^```')) {
+              $tokens = $null
+              $issues = $null
+              [System.Management.Automation.Language.Parser]::ParseInput($snippet.Groups[1].Value, [ref]$tokens, [ref]$issues) | Out-Null
+              if ($issues.Count) { throw "Invalid example in $file $($issues[0].Message)" }
+              $count++
+            }
+          }
+          if ($count -lt 4) { throw 'Missing PowerShell examples.' }

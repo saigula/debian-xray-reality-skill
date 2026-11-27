@@ -2,6 +2,7 @@
 """Convert this skill's VLESS + REALITY share link to a local Clash Mi profile."""
 
 import argparse
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from uuid import UUID
 
 
 FLOW = "xtls-rprx-vision"
+MAX_LINK_LENGTH = 4096
 FIELDS = {"encryption", "flow", "security", "sni", "fp", "pbk", "sid", "type"}
 LOCAL_RULES = (
     "DOMAIN-SUFFIX,local,DIRECT",
@@ -28,7 +30,7 @@ LOCAL_RULES = (
 
 def parse_link(link):
     link = link.strip()
-    if len(link) > 4096 or any(char.isspace() for char in link):
+    if len(link) > MAX_LINK_LENGTH or any(char.isspace() for char in link):
         raise ValueError("expected one VLESS URI on a single line")
     try:
         uri = urlsplit(link)
@@ -62,17 +64,21 @@ def parse_link(link):
     return server, port, client_id, query
 
 
-def make_profile(link, name, interface=None):
+def make_profile(link, name, interface=None, *, mixed_port=None):
     server, port, client_id, query = parse_link(link)
     if not name.strip() or not name.isprintable() or name.upper() in {"VPS", "DIRECT", "REJECT", "GLOBAL", "PASS", "COMPATIBLE", "REJECT-DROP"}:
         raise ValueError("choose a printable node name distinct from the built-in policies and VPS group")
-    if interface and not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", interface):
+    if interface is not None and (not interface or not interface.isprintable() or interface.strip() != interface):
         raise ValueError("invalid interface name")
     node = json.dumps(name, ensure_ascii=False)
     lines = [
         "mode: rule",
         "allow-lan: false",
         "log-level: warning",
+    ]
+    if mixed_port is not None:
+        lines.append(f"mixed-port: {mixed_port}")
+    lines.extend([
         "",
         "proxies:",
         f"  - name: {node}",
@@ -86,9 +92,9 @@ def make_profile(link, name, interface=None):
         f"    flow: {FLOW}",
         f"    servername: {json.dumps(query['sni'])}",
         f"    client-fingerprint: {json.dumps(query['fp'])}",
-    ]
-    if interface:
-        lines.append(f"    interface-name: {json.dumps(interface)}")
+    ])
+    if interface is not None:
+        lines.append(f"    interface-name: {json.dumps(interface, ensure_ascii=False)}")
     lines.extend([
         "    reality-opts:",
         f"      public-key: {json.dumps(query['pbk'])}",
@@ -108,23 +114,35 @@ def make_profile(link, name, interface=None):
     return "\n".join(lines)
 
 
+def read_link(source):
+    byte_limit = 4 * MAX_LINK_LENGTH + 3
+    data = source.read(byte_limit + 1)
+    if len(data) > byte_limit:
+        raise ValueError("input URI is too long")
+    encoding = "utf-16" if data.startswith((BOM_UTF16_LE, BOM_UTF16_BE)) else "utf-8-sig"
+    return data.decode(encoding, errors="strict")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, help="private input URI file (default: stdin)")
     parser.add_argument("--output", type=Path, required=True, help="new private YAML file")
     parser.add_argument("--name", default="Debian VPS · REALITY", help="client node name")
     parser.add_argument("--interface", help="optional verified desktop outbound interface")
+    parser.add_argument("--mixed-port", type=int, help="optional loopback HTTP/SOCKS port for standalone Mihomo")
     args = parser.parse_args()
+    if args.mixed_port is not None and not 1 <= args.mixed_port <= 65535:
+        parser.error("--mixed-port must be between 1 and 65535")
     try:
         if args.input:
-            with args.input.open(encoding="utf-8") as source:
-                link = source.read(4097)
+            with args.input.open("rb") as source:
+                link = read_link(source)
         else:
-            link = sys.stdin.read(4097)
-        profile = make_profile(link, args.name, args.interface)
+            link = read_link(sys.stdin.buffer)
+        profile = make_profile(link, args.name, args.interface, mixed_port=args.mixed_port)
         descriptor = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as destination:
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as destination:
                 destination.write(profile)
         except BaseException:
             args.output.unlink(missing_ok=True)
@@ -132,7 +150,7 @@ def main():
     except (OSError, ValueError) as error:
         print(f"Profile conversion failed: {error}", file=sys.stderr)
         return 1
-    print(f"Saved private Clash Mi profile to {args.output}.")
+    print(f"Saved Clash Mi profile to {args.output}.")
     return 0
 
 

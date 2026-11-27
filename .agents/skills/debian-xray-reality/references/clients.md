@@ -1,8 +1,12 @@
 # Clash Mi profiles and connection checks
 
-## Export and import
+## Export the same profile for any device
 
-Use an authenticated SSH command to read the generated URI on the server. Keep the destination private and choose a fresh filename before redirecting output. The examples use a documentation-only address.
+Run these commands on your computer from the repository root. Use your own SSH account, public endpoint, and external SSH port in place of the examples. The URI is an access credential. Store it and its YAML in a folder accessible only to your account. The repository ignores `secrets/`.
+
+### macOS and Linux terminal
+
+Run `python3 --version` to check for Python 3.11 or newer.
 
 ```bash
 umask 077
@@ -10,47 +14,99 @@ mkdir -p secrets
 (
   set -C
   ssh -T -p 2222 root@203.0.113.10 'cat /etc/xray-reality/client.uri' > secrets/vps.uri
-)
-python3 .agents/skills/debian-xray-reality/scripts/clash_profile.py \
-  --input secrets/vps.uri --output secrets/vps-mobile.yaml
+) &&
+  python3 .agents/skills/debian-xray-reality/scripts/clash_profile.py \
+    --input secrets/vps.uri --output secrets/vps.yaml
 ```
 
-A profile created without `--interface` works as the starting point for both desktop and mobile. Create a separate desktop profile with `--interface <verified-interface>` only if needed to select a specific network interface. The generator enables REALITY's X25519-MLKEM768 option for compatible Mihomo cores. Some Xray and Mihomo versions may still disagree on the handshake. Confirm the actual client/core pairing with a real request. [Mihomo REALITY settings](https://wiki.metacubex.one/en/config/proxies/tls/#reality-opts)
+### Windows PowerShell
 
-1. In Clash Mi, open **我的配置 → ＋ → 导入配置文件** and select the YAML. Transfer to mobile using a private method, such as AirDrop to Files on iPhone.
-2. Select the imported profile and the **VPS** policy group, use **规则**, and connect. Approve the normal OS VPN prompt on the device if it appears. Connection mode and VPN permissions are controlled by the app and system.
-3. Check that the app lists the intended node and try an HTTPS site. The YAML sends the listed private, loopback, and link-local destinations directly, and routes remaining matching traffic via the VPS. It leaves LAN sharing disabled. [Clash Mi user guide](https://clashmi.app/guide/)
+Check for `ssh.exe`, `scp.exe`, and Python 3.11 or newer. Enable the Windows OpenSSH **Client** feature if needed. Substitute `python` for `py -3` if Python was installed without the launcher. [Microsoft OpenSSH documentation](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)
+
+```powershell
+New-Item -ItemType Directory -Path .\secrets -Force | Out-Null
+if (Test-Path -LiteralPath .\secrets\vps.uri) { throw 'Choose a new URI filename.' }
+scp.exe -P 2222 root@203.0.113.10:/etc/xray-reality/client.uri .\secrets\vps.uri
+if ($LASTEXITCODE -ne 0) { throw 'SSH export failed.' }
+py -3 .\.agents\skills\debian-xray-reality\scripts\clash_profile.py --input .\secrets\vps.uri --output .\secrets\vps.yaml
+```
+
+SCP preserves the URI bytes. The converter also accepts UTF-8 with or without a BOM and UTF-16 with a BOM, such as a Windows PowerShell text export. It writes UTF-8 YAML and refuses to replace an existing profile. On macOS/Linux the generated YAML has mode `0600`. On Windows, access follows the destination folder's Windows ACLs. [PowerShell text encoding](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding)
+
+On a non-root SSH account, read the server URI via authorized sudo in a trusted terminal. Keep the exported contents in a private file and run the same converter.
+
+## Install and import
+
+Choose the [official Clash Mi release](https://clashmi.app/download) for your device.
+
+| Platform | Setup |
+| --- | --- |
+| **Windows** | Use the official x64 installer or extract the portable ZIP before launching it. For TUN, relaunch Clash Mi as administrator and enable **Core Settings → TUN → Override** and **Enable** when using this generated YAML. The system proxy mode serves apps that honor it. [Windows TUN FAQ](https://clashmi.app/guide/faq) |
+| **macOS** | Use the official macOS package and approve the VPN configuration prompt if shown. Use the default route first. If it conflicts with an existing VPN, check the selected interface before creating a machine-specific profile. [macOS guide](https://clashmi.app/guide/macos) |
+| **Linux desktop** | Select the official amd64 `.deb` (Debian/Ubuntu), `.rpm` (Fedora/RHEL), or AppImage. The Linux guide covers package installation and platform requirements. For TUN, follow the app and system permission prompts. For an app-specific or headless route, use the loopback proxy below. [Linux guide](https://clashmi.app/guide/linux) |
+| **iOS / Android** | Transfer the YAML to the device privately, such as with AirDrop to Files on iOS or a USB file transfer on Android. Use the official app and approve the normal VPN prompt. |
+
+1. In Clash Mi, open **My Configurations → ＋ → Import Configuration File** (**我的配置 → ＋ → 导入配置文件**) and choose the generated YAML. Select that profile, choose the **VPS** policy group and **Rule** mode, then connect. [Clash Mi user guide](https://clashmi.app/guide/)
+2. Connect using the portable file on each device. If route diagnostics show an actual desktop conflict, create a separate YAML using `--interface` with the verified interface name. Quote names containing spaces in the terminal. The same name may refer to a different adapter after a network change.
+3. Check the actual client/core pairing with a real HTTPS request. The generator enables X25519-MLKEM768 for compatible Mihomo cores. Recent Xray and Mihomo versions can disagree on REALITY handshakes. [Mihomo REALITY settings](https://wiki.metacubex.one/en/config/proxies/tls/#reality-opts)
+
+These rules send the listed private, loopback, and link-local destinations directly, and use the VPS for the remaining traffic that enters the client. LAN sharing is disabled. Editor and browser settings, competing VPNs, and the client's TUN/system-proxy mode determine which traffic enters the client.
+
+### Linux CLI and headless hosts
+
+Use the official [Mihomo binary](https://github.com/MetaCubeX/mihomo/releases) for the machine's architecture. To use a loopback HTTP/SOCKS proxy without changing the OS routing table, generate a separate YAML. Choose an available local port.
+
+```bash
+umask 077
+mkdir -p secrets/mihomo
+python3 .agents/skills/debian-xray-reality/scripts/clash_profile.py \
+  --input secrets/vps.uri --output secrets/vps-headless.yaml --mixed-port 17890
+mihomo -t -d "$PWD/secrets/mihomo" -f "$PWD/secrets/vps-headless.yaml"
+mihomo -d "$PWD/secrets/mihomo" -f "$PWD/secrets/vps-headless.yaml"
+```
+
+With LAN sharing disabled, the mixed port serves the same machine. Point the desired program explicitly at `127.0.0.1:17890` using HTTP or SOCKS5. Stop the foreground process when finished. [Mihomo mixed port](https://wiki.metacubex.one/en/config/inbound/port/#mixed-port)
 
 ## Verify from each device
 
-In a browser on the connected device, open a public egress IP checker, for example [Cloudflare trace](https://1.1.1.1/cdn-cgi/trace). Check that the `ip=` value matches the VPS's expected internet egress. For a normal public VPS without NAT this is the advertised VPS address. Test a normal hostname as well to exercise DNS and HTTPS. A CLI test in TUN mode can use the same URLs:
+With the intended profile active, check [Cloudflare trace](https://1.1.1.1/cdn-cgi/trace) in the browser and compare `ip=` with the VPS's expected egress address. Open a normal HTTPS hostname to exercise DNS as well. On a public VPS with direct IPv4 egress this normally matches the VPS public IPv4. Provider NAT or IPv6 outbound may produce a different expected IP.
+
+For **TUN** checks, bypass explicit HTTP/SOCKS proxy settings on these test requests so that the OS route is tested.
 
 ```bash
 curl --noproxy '*' -fsS --max-time 15 https://1.1.1.1/cdn-cgi/trace | grep '^ip='
 curl --noproxy '*' -fsS --max-time 15 -o /dev/null -w '%{http_code}\n' https://example.com/
 ```
 
-If the app offers system proxy only, test in the browser or direct curl to the known local HTTP/SOCKS proxy. TUN and system proxy route traffic differently. Record which mode was tested.
+```powershell
+curl.exe --noproxy '*' -fsS --max-time 15 https://1.1.1.1/cdn-cgi/trace | Select-String '^ip='
+curl.exe --noproxy '*' -fsS --max-time 15 -o NUL -w '%{http_code}\n' https://example.com/
+```
 
-The same generated UUID can connect from multiple devices concurrently. Test both while connected, using Wi-Fi and mobile data as appropriate. Devices share the VPS bandwidth and quota. Separate UUIDs are useful when device-level revocation or traffic attribution matters.
+For **system proxy**, use a browser that honors it. For a **CLI or app-specific probe**, pass the client's actual mixed or SOCKS port explicitly. Use `curl.exe` on Windows. This example uses the headless port above.
+
+```text
+curl --noproxy localhost,127.0.0.1 --proxy socks5h://127.0.0.1:17890 -fsS --max-time 15 https://1.1.1.1/cdn-cgi/trace
+```
+
+The same UUID can connect from multiple devices concurrently. Devices share the VPS bandwidth and quota. Use separate UUIDs if individual revocation matters.
 
 ## Troubleshoot by layer
 
 | Observation | Check next |
 | --- | --- |
 | Server inactive or port absent | Inspect `systemctl status xray`, `journalctl -u xray -b -n 40`, and `ss -lntp` on the VPS. |
-| Public TCP timeout | Check the provider firewall, local nftables rules, listening address, port and address. Recheck the external route. |
-| TCP opens, REALITY reports a real certificate or resets | Confirm exact endpoint, UUID, SNI, public key, short ID, TCP/Vision, fingerprint, and core versions. Verify the TLS target from the VPS. |
-| VPS-local or SSH-forwarded request works, direct client fails | Inspect client routing and competing VPNs before changing server or node parameters. On macOS use `route -n get <vps-ip>` and `scutil --nc list`. A `utun` route can indicate an existing tunnel. Check which physical interface is active before setting `interface-name`; it can change when the Mac switches networks. |
-| App shows connected but websites fail | Test a public IP and a normal hostname separately. Check rule selection, DNS, and the egress IP. Switch between Wi-Fi and mobile data to isolate a mobile network path. |
+| Public TCP timeout | Check the provider firewall, host rules, address and listener. In PowerShell use `Test-NetConnection -ComputerName 203.0.113.10 -Port 443` with the real host and port. |
+| TCP opens, REALITY reports a real certificate or resets | Confirm endpoint, UUID, SNI, public key, short ID, TCP/Vision, fingerprint, and core versions. Verify the TLS target from the VPS. |
+| VPS-local or SSH-forwarded request works, direct client fails | Check the chosen route and competing VPNs. Use `Find-NetRoute -RemoteIPAddress 203.0.113.10` on Windows, `route -n get 203.0.113.10` on macOS, or `ip route get 203.0.113.10` on Linux with the real address. Verify the intended interface before binding the profile to it. |
+| App shows connected but egress IP is unexpected | Check the rule group and connection mode. Test an IP and an HTTPS hostname separately. On mobile, compare Wi-Fi and mobile data. |
 
-To isolate the public path, keep an SSH session open with a temporary loopback forward.
+To isolate the public path, open a temporary SSH loopback forward. The same one-line command works in a macOS/Linux terminal and Windows PowerShell with OpenSSH.
 
 ```bash
-ssh -NT -o ExitOnForwardFailure=yes -p 2222 \
-  -L 127.0.0.1:10443:127.0.0.1:443 root@203.0.113.10
+ssh -NT -o ExitOnForwardFailure=yes -p 2222 -L 127.0.0.1:10443:127.0.0.1:443 root@203.0.113.10
 ```
 
-In a private copy of the local client profile, change the node's `server` to `127.0.0.1` and its `port` to `10443`. Keep the original SNI, UUID, keys, and transport settings. Omit the desktop interface binding for the loopback probe. Use a standalone client with a loopback HTTP/SOCKS port for the probe so the test and SSH traffic use different paths. An authenticated HTTPS response via this profile verifies the VPS service and its outbound access. Restore the public endpoint for the actual client test, and close the SSH forward when done.
+In a private copy of the local client profile, change the node's `server` to `127.0.0.1` and its `port` to `10443`. Keep the original SNI, UUID, keys, and transport settings. Use a loopback-only standalone proxy and omit any outbound interface binding. An authenticated HTTPS response via this profile verifies the server path through SSH. Test the public endpoint separately, and close the SSH forward when done.
 
-Keep server credentials and client URI/YAML out of screenshots and issue logs. Share sanitized errors and distinguish VPS-local, tunneled, and direct external observations.
+Share sanitized errors in issues. Keep server credentials and client URI/YAML out of screenshots and logs.

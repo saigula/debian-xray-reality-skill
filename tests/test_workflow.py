@@ -4,7 +4,6 @@ import io
 import json
 import os
 from pathlib import Path
-import stat
 import subprocess
 import sys
 import tempfile
@@ -74,22 +73,6 @@ class ProfileTests(unittest.TestCase):
             with self.subTest(uri=urlsplit(invalid).query.split("&")[-1]):
                 with self.assertRaises(ValueError):
                     clash_profile.parse_link(invalid)
-
-    def test_export_is_private_and_cannot_replace_an_existing_profile(self):
-        _, uri = config_and_link()
-        with tempfile.TemporaryDirectory() as folder:
-            profile = Path(folder) / "client.yaml"
-            command = [sys.executable, SCRIPTS / "clash_profile.py", "--output", profile]
-            result = subprocess.run(command, input=uri, capture_output=True, text=True, check=True)
-            self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o600)
-            self.assertNotIn(IDENTIFIER, result.stdout)
-            first = profile.read_bytes()
-            result = subprocess.run(
-                [*command, "--name", "Another node"], input=uri, capture_output=True, text=True,
-            )
-            self.assertEqual(result.returncode, 1)
-            self.assertEqual(profile.read_bytes(), first)
-
 
 class ReleaseTests(unittest.TestCase):
     def test_x25519_output_labels(self):

@@ -16,7 +16,7 @@ Work on the VPS and clients the user identifies. A working deployment proceeds t
 
 ## Configure or test a client
 
-- Use [clash_profile.py](scripts/clash_profile.py) to render a local YAML from the generated URI. Import it into Clash Mi as a separate profile. Use the portable YAML on mobile. A desktop interface binding is appropriate only when a route check verifies which interface should reach the VPS.
+- Use [clash_profile.py](scripts/clash_profile.py) to render a portable YAML from the generated URI. Start with the same unbound profile on Windows, macOS, Linux, and mobile. Import it into Clash Mi as a separate profile. Use a desktop interface binding only when a route check identifies the right interface. For headless Linux, generate a separate profile with `--mixed-port` for a loopback Mihomo proxy.
 - Follow [client verification and troubleshooting](references/clients.md) for import, testing, and concurrent devices. A reachable TCP port or a green VPN switch alone leaves REALITY authentication unverified. Test HTTPS through the user's actual connection and compare the observed egress IP.
 - Separate service state, TCP reachability, TLS/REALITY authentication, outbound internet access, and client routing when diagnosing failures. Compare a working VPS-local or SSH-forwarded probe with a direct client probe when necessary. Keep the requested SNI, port, and server state while isolating a client route conflict.
 

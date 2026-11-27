@@ -21,3 +21,7 @@ The installer stages and validates Xray and nftables before activating them. Dur
 For recovery through the provider console, inspect `xray.service`, `xray-reality-firewall.service` (if used), and the `inet xray_reality` table. To remove only the firewall created by this skill, stop and disable `xray-reality-firewall.service`. If needed use `nft destroy table inet xray_reality` to remove that table alone. Preserve unrelated rules and retain an expected management path while applying changes.
 
 Xray must be running for clients to connect. Enabling it at boot restores the listener on restart. Enabling the optional firewall service at boot restores its nftables rules. Keep the node port allowed when a different firewall owns host policy.
+
+## Validate a new host
+
+Before applying firewall changes, confirm provider console access and keep the original SSH session open. Verify a fresh SSH login and one client HTTPS request after installation. During a planned reboot or disposable-VM test, repeat the SSH, listener, BBR, firewall, and [client egress checks](clients.md#verify-from-each-device) after the machine starts. The repository's CI tests cover the profile converter, simulated deployment behavior, and Xray authenticated loopback traffic. Boot-time and provider network behavior are verified on the actual target host.
